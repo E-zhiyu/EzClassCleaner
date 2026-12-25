@@ -1,11 +1,11 @@
 // ==UserScript==
 // @name         EzClassCleaner
 // @namespace    local.ezclasscleaner
-// @version      1.3.0
+// @version      1.4.0
 // @description  学习通视频倍速、后台播放和章节连续播放
 // @match        *://*.chaoxing.com/*
 // @run-at       document-start
-// @grant        none
+// @grant        GM_notification
 // ==/UserScript==
 
 (() => {
@@ -170,6 +170,12 @@
   window.addEventListener('message', event => {
     if (event.data?.channel !== channel || !/^https?:\/\/([\w-]+\.)*chaoxing\.com$/.test(event.origin)) return;
     const {action, state} = event.data;
+    if (action === 'captcha' && window === top && event.source && event.source !== window) {
+      try {
+        if (event.source.top === window) challengeFrames.set(event.source, Date.now());
+      } catch { /* 子框架已关闭 */ }
+      return;
+    }
     if (window !== top && event.source === parent) {
       if (action === 'start') { running = true; confirmedPending = state === 'todo'; }
       if (action === 'stop') {
@@ -305,7 +311,65 @@
     video.addEventListener('ended', () => endedAt.set(video, Date.now()));
     if (!video.paused) playing();
   }
+  // 只检查可见提示和控件，不读取输入值或验证码图片内容。
+  const prefix = '【请处理验证码】';
+  let alerted = false;
+  let lastChallenge = 0;
+  const challengeFrames = new Map();
+  function hasChallenge() {
+    const controls = all('input,img,iframe,canvas,[role="dialog"],.layui-layer,.modal,[id*="captcha" i],[class*="captcha" i]');
+    if (controls.some(el => {
+      if (!visible(el)) return false;
+      const hints = [el.id, el.className, el.placeholder, el.alt, el.title,
+        el.getAttribute?.('aria-label'), el.getAttribute?.('src')].join(' ');
+      if (/短信|手机验证码|邮箱验证码/.test(hints)) return false;
+      if (/captcha|verifycode|validatecode|vcodeimg|图[片形]验证码|请输入验证码/i.test(hints)) return true;
+      return /异常行为|行为异常|异常操作|安全验证|请输入.{0,6}验证码|图[片形]验证码/.test(el.innerText || '') &&
+        /验证码|验证图片/.test(el.innerText || '');
+    })) return true;
+    if (!/验证码/.test(document.body?.textContent || '')) return false;
+    return all('p,span,div,label').some(el => el.childElementCount === 0 &&
+      /请输入.{0,4}(图片|图形)?验证码|异常行为.{0,30}验证码/.test(el.textContent || '') &&
+      !/短信|手机|邮箱/.test(el.textContent || '') && visible(el));
+  }
+
+  function checkChallenge() {
+    const local = hasChallenge();
+    const now = Date.now();
+    if (window !== top) {
+      if (local) send(top, 'captcha');
+      return local;
+    }
+    for (const [source, time] of challengeFrames) {
+      if (now - time > 3000 || source.closed) challengeFrames.delete(source);
+    }
+    if (local || challengeFrames.size) {
+      lastChallenge = now;
+      if (!document.title.startsWith(prefix)) document.title = prefix + document.title;
+      if (!alerted) {
+        alerted = true;
+        try {
+          GM_notification({
+            title: 'EzClassCleaner · 学习通',
+            text: '检测到验证码，请返回课程页面手动完成验证。',
+            timeout: 15000,
+            onclick: () => window.focus()
+          });
+        } catch (error) {
+          console.warn('[EzClassCleaner] 系统通知不可用，请查看标签页标题', error);
+        }
+      }
+      return true;
+    }
+    if (alerted && now - lastChallenge < 3000) return true;
+    if (alerted && document.title.startsWith(prefix)) document.title = document.title.slice(prefix.length);
+    if (alerted) lastCommand = 0;
+    alerted = false;
+    return false;
+  }
+
   function scan() {
+    if (checkChallenge()) return;
     for (const video of all('video')) {
       bind(video);
       recover(video);
@@ -347,6 +411,3 @@
   document.addEventListener('resume', scan);
   setInterval(scan, 800);
 })();
-
-
-

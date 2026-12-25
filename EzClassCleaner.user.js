@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         EzClassCleaner
 // @namespace    local.ezclasscleaner
-// @version      1.4.0
-// @description  学习通视频倍速、后台播放和章节连续播放
+// @version      1.5.0
+// @description  学习通视频连播、滚动式课件、章节切换和验证码提醒
 // @match        *://*.chaoxing.com/*
 // @run-at       document-start
 // @grant        GM_notification
@@ -10,7 +10,7 @@
 
 (() => {
   'use strict';
-  if (!/studentstudy|studycourse|course\/study|\/knowledge\/|\/ananas\/|\/video\/|\/mycourse\/study/i.test(location.pathname)) return;
+  if (!/studentstudy|studentcourse|coursehome|coursecenter|pptview|pdfview|docview|readweb|pdfjs|studycourse|course\/study|\/knowledge\/|\/ananas\/|\/video\/|\/mycourse\/study/i.test(location.pathname)) return;
 
 
   const initialized = new WeakSet();
@@ -80,7 +80,7 @@
       (index >= 0 && entries[index + 1]);
     if (!next) return console.info('[EzClassCleaner] 未找到下一节或已到末尾');
     rememberNavigation();
-    previousFrame = frames()[0];
+    previousFrame = frames().find(frame => /knowledge\/cards/i.test(frame.src)) || frames()[0];
     if (previousFrame) previousFrame.addEventListener("load", () => { previousFrame = null; }, { once: true });
     next.click();
   }
@@ -89,8 +89,8 @@
   const children = new WeakMap();
   const retry = new WeakSet();
   const stopped = new WeakSet();
-  const endedAt = new WeakMap();
-  let running = false, confirmedPending = false;
+  const endedNaturally = new WeakSet();
+  let running = false;
   let navigating = false;
   let selected = null;
   let lastCommand = 0;
@@ -100,16 +100,44 @@
   let dialogNode = null;
   const frameSelector = '#iframe,#frame_content,#iframeKnowledge,iframe[worktype="video"],iframe[data-module="video"]';
   const isMedia = el => el.tagName === 'VIDEO';
+  const docPath = /modules\/(?:ppt|document|pdf)|pptview|pdfview|docview|readweb|pdfjs/i;
+  const docSelector = '.ans-ppt,.ans-document,[data-module="ppt"],.ppt-viewer,.ppt-container,.ppt-scroll,.ppt-reader';
+  const isReader = docPath.test(location.pathname);
+  const isSheet = el => el.tagName !== 'IFRAME' && !isMedia(el);
   const frames = () => all('iframe').filter(el =>
-    /knowledge\/cards|\/video\/|\/ananas\/modules\/movie/i.test(el.src) || el.matches(frameSelector));
+    /knowledge\/cards|\/video\/|\/ananas\/modules\/movie/i.test(el.src) || el.matches(frameSelector) ||
+      docPath.test(el.src) || el.matches('iframe[worktype="ppt"],iframe[worktype="document"]') ||
+      el.closest(docSelector));
   function items() {
     const known = new Set(frames());
-    return all('video,iframe').filter(el => isMedia(el) || known.has(el));
+    const list = all('video,iframe').filter(el => isMedia(el) || known.has(el));
+    for (const root of all(docSelector)) {
+      if (!isSheet(root) || list.some(node => root.contains(node) || node.contains(root))) continue;
+      list.push(root);
+    }
+    if (!list.length && isReader && document.body) list.push(document.body);
+    return list.sort((a,b) => a.compareDocumentPosition ? (a.compareDocumentPosition(b) & 2 ? 1 : -1) : 0);
   }
 
-  // 仅检查与当前视频关联的任务容器，不读取整章的汇总文字。
+  // 仅滚动课件内部区域，不滚动课程目录。
+  const bottomAt = new WeakMap();
+  function scrollReader(root) {
+    const candidates = [root, ...root.querySelectorAll('div,section,main,article,ul')];
+    if (root === document.body) candidates.unshift(document.scrollingElement);
+    const area = candidates.filter(node => node && node.clientHeight > 0 &&
+      node.scrollHeight > node.clientHeight + 1 &&
+      (node === document.scrollingElement || /auto|scroll|overlay/.test(getComputedStyle(node).overflowY)))
+      .sort((a,b) => b.clientWidth*b.clientHeight - a.clientWidth*a.clientHeight)[0];
+    if (!area) return;
+    const bottom = area.scrollHeight - area.clientHeight;
+    if (area.scrollTop < bottom - 1) {
+      bottomAt.delete(root);
+      area.scrollTop = bottom;
+    } else if (!bottomAt.has(root)) bottomAt.set(root, Date.now());
+  }
+
   function marker(el) {
-    const box = el.closest('.ans-attach-ct,.ans-video,.ans-module,[data-jobid],.video-task');
+    const box = el.closest('.ans-attach-ct') || el.closest('.ans-video,.ans-module,[data-jobid],.video-task,.ppt-task,.ans-ppt,.ans-document');
     if (!box || items().filter(node => box.contains(node)).length !== 1) return null;
     const badge = box.querySelector('.ans-job-icon,.ans-job-icon-clear,[title*="任务点"],[aria-label*="任务点"],.task-point');
     const plain = !badge && Array.from(box.querySelectorAll('span,div,i,em')).find(node =>
@@ -135,7 +163,7 @@
   }
 
   function stop(el) {
-    if (!el) return;
+    if (!el || isSheet(el)) return;
     if (!isMedia(el)) return send(el.contentWindow, 'stop');
     retry.delete(el);
     stopped.add(el);
@@ -147,21 +175,16 @@
       selected = el;
       lastCommand = 0;
     }
+    if (isSheet(el)) return scrollReader(el);
     if (!isMedia(el)) {
       if (Date.now() - lastCommand > 1500) {
-        send(el.contentWindow, 'start', marker(el) || (confirmedPending ? 'todo' : 'unknown'));
+        send(el.contentWindow, 'start');
         lastCommand = Date.now();
       }
       return;
     }
     if (!el.paused) { lastCommand = Date.now(); return; }
-    if (lastCommand && !el.ended) return;
-    if (el.ended) {
-      if (!endedAt.has(el)) endedAt.set(el, Date.now());
-      if (Date.now() - endedAt.get(el) < 8000) return;
-      el.currentTime = 0;
-      endedAt.delete(el);
-    }
+    if (lastCommand || el.ended) return;
     lastCommand = Date.now();
     stopped.delete(el);
     play(el);
@@ -177,7 +200,7 @@
       return;
     }
     if (window !== top && event.source === parent) {
-      if (action === 'start') { running = true; confirmedPending = state === 'todo'; }
+      if (action === 'start') running = true;
       if (action === 'stop') {
         running = false;
         stop(selected);
@@ -192,16 +215,21 @@
       if (finished.has(frame) && status(frame) === 'done') stop(frame);
       else signalPlaying();
     }
-    if (action === 'status' && ['todo','unknown','done','empty'].includes(state)) {
+    if (action === 'status' && ['todo','unknown','done','empty','ended'].includes(state)) {
       children.set(frame, {state, time: Date.now()});
     }
   });
 
   function status(el) {
     const own = marker(el);
+    if (own === 'done') return own;
+    if (isMedia(el) && (el.ended || endedNaturally.has(el))) return 'ended';
+    const child = children.get(el);
+    if (child?.state === 'ended' && Date.now() - child.time < 6000) return 'ended';
     if (own) return own;
+    if (isSheet(el)) return Date.now() - bottomAt.get(el) >= 2400 ? 'done' : 'unknown';
     if (isMedia(el)) return 'unknown';
-    const report = children.get(el);
+    const report = child;
     return report && Date.now() - report.time < 6000 ? report.state : 'unknown';
   }
 
@@ -227,7 +255,7 @@
     const list = items();
     const states = list.map(status);
     const index = states.findIndex(s => s === 'todo' || s === 'unknown');
-    const state = index >= 0 ? states[index] : states.includes('done') ? 'done' :
+    const state = index >= 0 ? states[index] : states.includes('ended') ? 'ended' : states.includes('done') ? 'done' :
       document.readyState === 'complete' && !/\/video\/|\/modules\/movie/i.test(location.pathname) ? 'empty' : 'unknown';
     if (window !== top) send(parent, 'status', state);
     const key = states.join(',') + state;
@@ -241,6 +269,7 @@
       dialogNode = dialog?.box;
       dialogSince = Date.now();
     }
+    if (dialog && !running && !navigating) return;
     if (dialog && clicked.has(dialog.box)) return;
     if (dialog) {
       if (Date.now() - Math.max(dialogSince, stableSince) < 1600) return;
@@ -260,16 +289,16 @@
     }
     if (!running || navigating) return;
     for (let i = 0; i < list.length; i++) {
-      if (states[i] === 'done' && !finished.has(list[i])) {
+      if (['done','ended'].includes(states[i]) && !finished.has(list[i])) {
         finished.add(list[i]);
         stop(list[i]);
-      } else if (states[i] !== 'done') finished.delete(list[i]);
+      } else if (!['done','ended'].includes(states[i])) finished.delete(list[i]);
     }
     if (index >= 0) {
       const el = list[index];
-      if (!confirmedPending && state === 'unknown' && isMedia(el) && el.ended) return;
+
       start(el);
-    } else if (state === 'done' && window === top && Date.now() - stableSince >= 1600) {
+    } else if (['done','ended','empty'].includes(state) && window === top && Date.now() - stableSince >= (state === 'empty' ? 4000 : 1600)) {
       running = false;
       nextChapter();
     }
@@ -288,14 +317,14 @@
       finished.delete(video);
       stopped.delete(video);
       retry.delete(video);
-      endedAt.delete(video);
+      endedNaturally.delete(video);
       muteOnce(video);
       video.defaultPlaybackRate = video.playbackRate = speed;
     };
     const playing = () => {
       stopped.delete(video);
       retry.delete(video);
-      endedAt.delete(video);
+      endedNaturally.delete(video);
       signalPlaying();
     };
     configure();
@@ -308,7 +337,7 @@
         setTimeout(() => recover(video), 350);
       }
     });
-    video.addEventListener('ended', () => endedAt.set(video, Date.now()));
+    video.addEventListener('ended', () => endedNaturally.add(video));
     if (!video.paused) playing();
   }
   // 只检查可见提示和控件，不读取输入值或验证码图片内容。
@@ -368,7 +397,39 @@
     return false;
   }
 
+  let toggle;
+  function showControl() {
+    if (window !== top || !document.body || !/studentstudy|studycourse|coursehome|coursecenter|studentcourse|course\/study|knowledge|mycourse\/study/i.test(location.pathname)) return;
+    if (!toggle?.isConnected) {
+      toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.style.cssText = 'position:fixed;right:22px;bottom:36px;z-index:99999;border:none;border-radius:22px;padding:12px 20px;background:#2459cb;color:white;font:600 14px sans-serif;cursor:pointer;box-shadow:0 3px 12px #18346044';
+      toggle.onclick = () => {
+        const active = running || navigating;
+        running = !active;
+        navigating = false;
+        sessionStorage.removeItem(pending);
+        stableSince = Date.now();
+        if (active) {
+          items().forEach(stop);
+          selected = null;
+        } else if (!items().length && !/studentstudy|knowledge|course\/study/i.test(location.pathname)) {
+          const entry = document.querySelector('a[href*="studentstudy" i],.posCatalog_select');
+          if (entry) {
+            rememberNavigation();
+            if (entry.href) location.assign(entry.href);
+            else entry.click();
+          }
+        }
+        showControl();
+      };
+      document.body.appendChild(toggle);
+    }
+    toggle.textContent = running || navigating ? '停止自动学习' : '开始自动学习';
+  }
+
   function scan() {
+    showControl();
     if (checkChallenge()) return;
     for (const video of all('video')) {
       bind(video);
@@ -384,7 +445,7 @@
         lastCommand = 0;
       });
     }
-    const skip = all('button,a,input[type="button"],[role="button"],.skip,.skipBtn,span,div')
+    const skip = (running || videos().some(v => !v.paused)) && all('button,a,input[type="button"],[role="button"],.skip,.skipBtn,span,div')
       .find(el => el.childElementCount === 0 && !clicked.has(el) &&
         /^(跳过答题|跳过此题|稍后作答|暂不作答|跳过)$/.test((el.textContent || el.value || '').replace(/\s/g, '')) &&
         visible(el) && !el.matches(':disabled,.disabled') &&

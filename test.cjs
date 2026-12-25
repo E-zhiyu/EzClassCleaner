@@ -25,7 +25,7 @@ function popup() {
   button.parentElement={...element('当前章节还有任务点未完成，是否去完成？'),querySelectorAll:()=>[ok]};
   dialog=button;
 }
-const document={...element(), body:{textContent:"任务点未完成"}, readyState:'complete', querySelector:()=>null,
+const document={...element(), createElement:()=>({...element(),style:{}}),body:{appendChild(el){this.toggle=el;},textContent:"任务点未完成"}, readyState:'complete', querySelector:()=>null,
   querySelectorAll(q) {
     if(q==='video,iframe') return media;
     if(q==='video') return media.filter(x=>x.tagName==='VIDEO');
@@ -63,6 +63,7 @@ assert.ok(a.paused && !b.paused);
 b.ended=true;b.paused=true;b.onended();
 tick(2000);
 assert.equal(nextCount,0);
+tick(1800); assert.equal(nextCount,1);
 b.badge.title='任务点已完成';
 tick(); tick(1800);
 assert.equal(nextCount,1);
@@ -125,4 +126,50 @@ tick();
 assert.equal(notices,3);
 tick(7000);
 assert.equal(document.title,'课程');
+
+const control=document.body.toggle;
+if (control.textContent === '停止自动学习') control.onclick();
+media.length=0;
+tick();
+assert.equal(control.textContent,'开始自动学习');
+const before=nextCount;
+control.onclick();
+tick();tick(4500);
+assert.equal(nextCount,before+1);
+control.onclick();
+
+function ppt(done) {
+  const root=video();
+  Object.assign(root,{tagName:'DIV',scrollTop:0,clientHeight:300,scrollHeight:1200,
+    clientWidth:500,contains:x=>x===root,querySelectorAll:()=>[]});
+  if(done) root.badge.title='任务点已完成';
+  return root;
+}
+const complete=ppt(true), pending=ppt(false);
+const previousQuery=document.querySelectorAll;
+document.querySelectorAll=q=>q.startsWith('.ans-ppt') ? [complete,pending] : previousQuery(q);
+ctx.getComputedStyle=()=>({visibility:'visible',overflowY:'auto'});
+control.onclick();
+tick();
+assert.equal(complete.scrollTop,0);
+assert.equal(pending.scrollTop,900);
+pending.scrollHeight=1500;
+tick();
+assert.equal(pending.scrollTop,1200);
+pending.badge.title='任务点已完成';
+tick();tick(2000);
+assert.equal(nextCount,before+2);
+control.onclick();
+document.querySelectorAll=previousQuery;
+const first=video(), second=video();
+media.push(first,second);
+control.onclick();
+tick();
+assert.equal(first.paused,false);
+first.ended=true;first.paused=true;first.onended();
+tick();
+assert.equal(second.paused,false);
+control.onclick();
+tick();
+assert.equal(second.paused,true);
 console.log('OK');

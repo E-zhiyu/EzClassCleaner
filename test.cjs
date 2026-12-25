@@ -172,4 +172,52 @@ assert.equal(second.paused,false);
 control.onclick();
 tick();
 assert.equal(second.paused,true);
+
+// 微课程外层页面通过 replaceTopicId 整页导航，内层 studentstudy 上报进度。
+storage.clear();
+let microClicks=0;
+function microPage(pathname) {
+  const actions=[];
+  let loaded=false;
+  const link={...element('下一个'),click(){microClicks++;}};
+  const child={...element(),tagName:'IFRAME',src:'/mycourse/studentstudy',
+    matches:q=>q.includes('#frame_content-wk'),closest:()=>null,
+    contentWindow:{postMessage:m=>actions.push(m.action)}};
+  const doc={...element(),createElement:document.createElement,body:{textContent:'',appendChild(el){this.toggle=el;}},readyState:'complete',
+    querySelector(q) {
+      if(q==='#microTopicId') return element();
+      return q==='iframe#frame_content-wk' && loaded ? child : null;
+    },
+    querySelectorAll(q) {
+      if(q==='a.xhandle.next') return [link];
+      return loaded && ['iframe','video,iframe'].includes(q) ? [child] : [];
+    }};
+  const page={...ctx,...element(),document:doc,location:{pathname},onmessage:null,
+    setInterval(fn){page.scan=fn;}};
+  page.window=page.top=page;
+  vm.runInNewContext(fs.readFileSync(__dirname+'/EzClassCleaner.user.js','utf8'),page);
+  const step=(ms=900)=>{now+=ms;page.scan();};
+  step();
+  return {step,actions,button:doc.body.toggle,load(){loaded=true;step();},
+    report(state){page.onmessage({source:child.contentWindow,origin:'https://mooc1.chaoxing.com',
+      data:{channel:'EzClassCleaner/2',action:'status',state}});step();}};
+}
+const outer=microPage('/mooc2-ans/wk-view');
+outer.button.onclick();
+outer.step();outer.step(5000);
+assert.equal(microClicks,0);
+outer.load();
+outer.report('todo');
+assert.ok(outer.actions.includes('start'));
+outer.report('ended');
+outer.step(1800);outer.step(1800);
+assert.equal(microClicks,1);
+const following=microPage('/mooc2-ans/coursetopic/getintomicrocoursedata');
+following.load();
+following.report('todo');
+assert.ok(following.actions.includes('start'));
+following.report('done');
+following.step(1800);
+assert.equal(microClicks,2);
+assert.ok(microPage('/another-layout').button);
 console.log('OK');

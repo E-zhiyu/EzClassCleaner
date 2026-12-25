@@ -1,16 +1,26 @@
 // ==UserScript==
 // @name         EzClassCleaner
 // @namespace    local.ezclasscleaner
-// @version      1.5.0
+// @version      1.6.0
 // @description  学习通视频连播、滚动式课件、章节切换和验证码提醒
 // @match        *://*.chaoxing.com/*
 // @run-at       document-start
 // @grant        GM_notification
 // ==/UserScript==
 
-(() => {
+(function initialize() {
   'use strict';
-  if (!/studentstudy|studentcourse|coursehome|coursecenter|pptview|pdfview|docview|readweb|pdfjs|studycourse|course\/study|\/knowledge\/|\/ananas\/|\/video\/|\/mycourse\/study/i.test(location.pathname)) return;
+  const microLayout = () => document.querySelector('iframe#frame_content-wk') ||
+    document.querySelector('#microTopicId');
+  const microPath = /\/mooc2-ans\/(?:wk-view|coursetopic\/getintomicrocoursedata|mycourse\/micro(?:\/|$))/i.test(location.pathname);
+  if (!microPath && !/studentstudy|studentcourse|coursehome|coursecenter|pptview|pdfview|docview|readweb|pdfjs|studycourse|course\/study|\/knowledge\/|\/ananas\/|\/video\/|\/mycourse\/study/i.test(location.pathname)) {
+    if (window !== top) return;
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', initialize, {once:true});
+      return;
+    }
+    if (!microLayout()) return;
+  }
 
 
   const initialized = new WeakSet();
@@ -55,7 +65,7 @@
     // 外层课程页面可能只有跨域播放器框架。
     const embedded = all('iframe').some(frame => visible(frame) &&
       (/knowledge\/cards|\/video\/|\/ananas\/modules\/movie/i.test(frame.src) ||
-       frame.matches('#iframe,#frame_content,#iframeKnowledge,iframe[worktype="video"]')));
+       frame.matches('#iframe,#frame_content,#frame_content-wk,iframe[name="frame_content-wk"],#iframeKnowledge,iframe[worktype="video"]')));
     if (playing || embedded) event.stopImmediatePropagation();
   }
 
@@ -74,13 +84,16 @@
     const current = document.querySelector('.posCatalog_active, .currents, .catalog_active, [aria-current="page"]');
     const entries = all('.posCatalog_select');
     const index = entries.findIndex(el => current && (el.contains(current) || current.contains(el)));
-    const next = all('button,a,[role="button"],.nextChapter,.prev_next.next,.jb_btn')
+    // 微课的“下一个”由外层页面处理，保留站点自带的 replaceTopicId 点击逻辑。
+    const microNext = microLayout() && all('a.xhandle.next').find(el =>
+      visible(el) && label(el) === '下一个' && !el.matches('.disabled,[disabled],[aria-disabled="true"]'));
+    const next = microNext || all('button,a,[role="button"],.nextChapter,.prev_next.next,.jb_btn')
       .find(el => visible(el) && /^(下一节|下一章|下一章节)[>›»]?$/.test(label(el)) &&
         !el.matches(':disabled,.disabled,[aria-disabled="true"]')) ||
       (index >= 0 && entries[index + 1]);
     if (!next) return console.info('[EzClassCleaner] 未找到下一节或已到末尾');
     rememberNavigation();
-    previousFrame = frames().find(frame => /knowledge\/cards/i.test(frame.src)) || frames()[0];
+    previousFrame = document.querySelector("iframe#frame_content-wk") || frames().find(frame => /knowledge\/cards/i.test(frame.src)) || frames()[0];
     if (previousFrame) previousFrame.addEventListener("load", () => { previousFrame = null; }, { once: true });
     next.click();
   }
@@ -98,7 +111,7 @@
   let lastState = '';
   let dialogSince = 0;
   let dialogNode = null;
-  const frameSelector = '#iframe,#frame_content,#iframeKnowledge,iframe[worktype="video"],iframe[data-module="video"]';
+  const frameSelector = '#iframe,#frame_content,#frame_content-wk,iframe[name="frame_content-wk"],#iframeKnowledge,iframe[worktype="video"],iframe[data-module="video"]';
   const isMedia = el => el.tagName === 'VIDEO';
   const docPath = /modules\/(?:ppt|document|pdf)|pptview|pdfview|docview|readweb|pdfjs/i;
   const docSelector = '.ans-ppt,.ans-document,[data-module="ppt"],.ppt-viewer,.ppt-container,.ppt-scroll,.ppt-reader';
@@ -253,6 +266,8 @@
 
   function coordinate() {
     const list = items();
+    // 外层导航可能先于学习框架出现，不能将尚未载入的微课判为空章节。
+    if (window === top && (microPath || microLayout()) && !list.length) return;
     const states = list.map(status);
     const index = states.findIndex(s => s === 'todo' || s === 'unknown');
     const state = index >= 0 ? states[index] : states.includes('ended') ? 'ended' : states.includes('done') ? 'done' :
@@ -399,7 +414,8 @@
 
   let toggle;
   function showControl() {
-    if (window !== top || !document.body || !/studentstudy|studycourse|coursehome|coursecenter|studentcourse|course\/study|knowledge|mycourse\/study/i.test(location.pathname)) return;
+    if (window !== top || !document.body) return;
+    if (!microPath && !microLayout() && !/studentstudy|studycourse|coursehome|coursecenter|studentcourse|course\/study|knowledge|mycourse\/study/i.test(location.pathname)) return;
     if (!toggle?.isConnected) {
       toggle = document.createElement('button');
       toggle.type = 'button';
@@ -413,7 +429,7 @@
         if (active) {
           items().forEach(stop);
           selected = null;
-        } else if (!items().length && !/studentstudy|knowledge|course\/study/i.test(location.pathname)) {
+        } else if (!microPath && !microLayout() && !items().length && !/studentstudy|knowledge|course\/study/i.test(location.pathname)) {
           const entry = document.querySelector('a[href*="studentstudy" i],.posCatalog_select');
           if (entry) {
             rememberNavigation();

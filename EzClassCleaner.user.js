@@ -1,11 +1,14 @@
 // ==UserScript==
 // @name         EzClassCleaner
 // @namespace    local.ezclasscleaner
-// @version      1.6.0
+// @version      1.7.0
 // @description  学习通视频连播、滚动式课件、章节切换和验证码提醒
 // @match        *://*.chaoxing.com/*
 // @run-at       document-start
 // @grant        GM_notification
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_addValueChangeListener
 // ==/UserScript==
 
 (function initialize() {
@@ -40,7 +43,18 @@
     if (target.tagName === 'VIDEO') muteOnce(target);
   }, true);
 
-  const speed = 2;
+  const speedKey = 'playbackSpeed';
+  const validSpeed = value => Number.isFinite(value) && value >= 0.5 && value <= 2;
+  const savedSpeed = GM_getValue(speedKey, 2);
+  let speed = validSpeed(savedSpeed) ? savedSpeed : 2;
+  let speedInput;
+  function applySpeed(value) {
+    speed = validSpeed(value) ? value : 2;
+    if (speedInput) speedInput.value = String(speed);
+    for (const video of all('video')) {
+      video.defaultPlaybackRate = video.playbackRate = speed;
+    }
+  }
   const channel = 'EzClassCleaner/2';
   const pending = 'EzClassCleaner.next';
   const seen = new WeakSet();
@@ -50,6 +64,10 @@
   const all = selector => Array.from(document.querySelectorAll(selector));
   const label = el => (el.innerText || el.value || '').replace(/\s/g, '');
   const videos = () => all('video').filter(visible);
+  // 各播放器框架及其他已打开的课程页共享同一份倍速设置。
+  GM_addValueChangeListener(speedKey, (_key, _old, value) => {
+    if (value !== speed) applySpeed(value);
+  });
 
   for (const type of ['blur', 'visibilitychange', 'webkitvisibilitychange']) {
     window.addEventListener(type, event => {
@@ -416,6 +434,33 @@
   function showControl() {
     if (window !== top || !document.body) return;
     if (!microPath && !microLayout() && !/studentstudy|studycourse|coursehome|coursecenter|studentcourse|course\/study|knowledge|mycourse\/study/i.test(location.pathname)) return;
+    if (!speedInput?.isConnected) {
+      const label = document.createElement('label');
+      label.style.cssText = 'position:fixed;right:22px;bottom:86px;z-index:99999;padding:8px 12px;border-radius:18px;background:white;color:#183460;font:500 14px sans-serif;box-shadow:0 3px 12px #18346044';
+      label.textContent = '倍速 ';
+      speedInput = document.createElement('input');
+      Object.assign(speedInput, {type:'number', min:'0.5', max:'2', step:'any',
+        value:String(speed), title:'输入 0.5 至 2，按回车或移开焦点保存'});
+      speedInput.style.cssText = 'width:62px;padding:2px 4px;border:1px solid #afc4ef;border-radius:6px;background:white;color:#183460;font:inherit';
+      speedInput.onkeydown = event => {
+        event.stopPropagation();
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          speedInput.blur();
+        }
+      };
+      speedInput.onchange = () => {
+        const value = speedInput.valueAsNumber;
+        if (!validSpeed(value)) {
+          speedInput.value = String(speed);
+          return;
+        }
+        applySpeed(value);
+        GM_setValue(speedKey, value);
+      };
+      label.appendChild(speedInput);
+      document.body.appendChild(label);
+    }
     if (!toggle?.isConnected) {
       toggle = document.createElement('button');
       toggle.type = 'button';

@@ -25,7 +25,7 @@ function popup() {
   button.parentElement={...element('当前章节还有任务点未完成，是否去完成？'),querySelectorAll:()=>[ok]};
   dialog=button;
 }
-const document={...element(), createElement:()=>({...element(),style:{}}),body:{appendChild(el){this.toggle=el;},textContent:"任务点未完成"}, readyState:'complete', querySelector:()=>null,
+const document={...element(), createElement:()=>({...element(),style:{},appendChild(el){this.input=el;}}),body:{appendChild(el){if(el.input)this.speed=el.input;else this.toggle=el;},textContent:"任务点未完成"}, readyState:'complete', querySelector:()=>null,
   querySelectorAll(q) {
     if(q==='video,iframe') return media;
     if(q==='video') return media.filter(x=>x.tagName==='VIDEO');
@@ -35,7 +35,15 @@ const document={...element(), createElement:()=>({...element(),style:{}}),body:{
     return [];
   }};
 const storage=new Map();
-const ctx={...element(), document, Date:{now:()=>now}, console,
+const settings=new Map(), listeners=[];
+const ctx={...element(), document,
+  GM_getValue:(key,fallback)=>settings.get(key) ?? fallback,
+  GM_setValue(key,value){
+    const old=settings.get(key);
+    settings.set(key,value);
+    listeners.forEach(fn=>fn(key,old,value,true));
+  },
+  GM_addValueChangeListener(key,fn){listeners.push(fn);}, Date:{now:()=>now}, console,
   location:{pathname:'/mycourse/studentstudy'},
   getComputedStyle:()=>({visibility:'visible'}),
   sessionStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
@@ -48,6 +56,23 @@ a.play();
 tick();
 assert.equal(a.muted,true);
 assert.equal(a.playbackRate,2);
+const input=document.body.speed;
+function changeSpeed(value) {
+  input.valueAsNumber=value;
+  input.onchange();
+}
+for (const rate of [0.5,1,1.25,1.37,2]) {
+  changeSpeed(rate);
+  assert.equal(a.playbackRate,rate);
+  assert.equal(b.defaultPlaybackRate,rate);
+  assert.equal(settings.get('playbackSpeed'),rate);
+}
+for (const invalid of [0.49,2.01,NaN]) {
+  changeSpeed(invalid);
+  assert.equal(a.playbackRate,2);
+  assert.equal(input.value,'2');
+}
+changeSpeed(1.25);
 assert.equal(b.paused,true);
 document.hidden=true;
 a.pause();
@@ -60,6 +85,7 @@ a.play();
 a.badge.title='任务点已完成';
 tick();
 assert.ok(a.paused && !b.paused);
+assert.equal(b.playbackRate,1.25);
 b.ended=true;b.paused=true;b.onended();
 tick(2000);
 assert.equal(nextCount,0);
@@ -183,7 +209,7 @@ function microPage(pathname) {
   const child={...element(),tagName:'IFRAME',src:'/mycourse/studentstudy',
     matches:q=>q.includes('#frame_content-wk'),closest:()=>null,
     contentWindow:{postMessage:m=>actions.push(m.action)}};
-  const doc={...element(),createElement:document.createElement,body:{textContent:'',appendChild(el){this.toggle=el;}},readyState:'complete',
+  const doc={...element(),createElement:document.createElement,body:{textContent:'',appendChild(el){if(el.input)this.speed=el.input;else this.toggle=el;}},readyState:'complete',
     querySelector(q) {
       if(q==='#microTopicId') return element();
       return q==='iframe#frame_content-wk' && loaded ? child : null;
@@ -220,4 +246,14 @@ following.report('done');
 following.step(1800);
 assert.equal(microClicks,2);
 assert.ok(microPage('/another-layout').button);
+const nestedVideo=video();
+const nested={...ctx,document:{...document,querySelectorAll:q=>q.startsWith('video')?[nestedVideo]:[]},
+  onmessage:null, setInterval(fn){nested.scan=fn;},parent:{postMessage(){}},top:ctx};
+nested.window=nested;
+vm.runInNewContext(fs.readFileSync(__dirname+'/EzClassCleaner.user.js','utf8'),nested);
+nested.scan();
+assert.equal(nestedVideo.playbackRate,1.25);
+changeSpeed(1.75);
+assert.equal(nestedVideo.playbackRate,1.75);
+assert.equal(nestedVideo.defaultPlaybackRate,1.75);
 console.log('OK');
